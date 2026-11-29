@@ -422,3 +422,28 @@ def test_paid_clips_wait_for_prime_hours_but_filler_posts():
     from datetime import datetime
     assert review_flow.in_prime_hours([[12, 24]], datetime(2026, 1, 1, 19))
     assert not review_flow.in_prime_hours([[12, 24]], datetime(2026, 1, 1, 3))
+
+
+def test_pause_reports_instagram_status(cloud, monkeypatch):
+    cfg, db, ids = cloud
+    cfg.raw["auto"]["max_uploads_per_day"] = 0
+    monkeypatch.setattr(review_flow.publish, "enabled_platforms", lambda cfg: ["instagram"])
+    monkeypatch.setattr(review_flow.publish, "instagram_status", lambda cfg, db: "Instagram check: ok")
+    lines = review_flow.publish_approved(cfg, db, None)
+    assert "paused" in lines[0] and lines[1] == "Instagram check: ok"
+
+
+def test_expired_clip_leaves_the_queue(cloud, monkeypatch):
+    cfg, db, ids = cloud
+    db.update_clip(ids[0], status="approved")
+    monkeypatch.setattr(review_flow.publish, "enabled_platforms", lambda cfg: ["youtube"])
+    monkeypatch.setattr(review_flow, "in_prime_hours", lambda *a, **k: True)
+
+    def gone(cfg, clip):
+        raise FileNotFoundError("artifact expired")
+
+    monkeypatch.setattr(review_flow, "ensure_local", gone)
+    monkeypatch.setattr(review_flow.publish, "publish", lambda *a: pytest.fail("should not post"))
+    lines = review_flow.publish_approved(cfg, db, None)
+    assert db.clip(ids[0])["status"] == "rejected"
+    assert any("expired" in l for l in lines)

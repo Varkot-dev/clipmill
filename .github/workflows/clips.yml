@@ -89,13 +89,13 @@ jobs:
           if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then export CLIPMILL_JUDGE_MODE=heuristic; fi
           python -m clipmill.cli --config none run $args
 
-      - name: Keep the clips for 7 days
+      - name: Keep the clips for 30 days
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: clips-${{ github.run_id }}
           path: output/
-          retention-days: 7
+          retention-days: 30
           if-no-files-found: ignore
 
       - name: Save state

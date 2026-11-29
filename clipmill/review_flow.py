@@ -45,7 +45,7 @@ def ensure_local(cfg: Config, clip) -> Path:
     local = dest / clip["path"]
     if not local.exists():
         raise FileNotFoundError(f"{clip['path']} not found in artifact {clip['artifact_name']} "
-                                "(artifacts are kept for 7 days)")
+                                "(artifacts are kept for 30 days)")
     return local
 
 
@@ -132,6 +132,8 @@ def publish_approved(cfg: Config, db: DB, tg: Telegram | None) -> list[str]:
         # so a known outage does not fail every run
         waiting = len(db.clips("approved"))
         lines.append(f"Posting is paused (max_uploads_per_day = 0). {waiting} approved clip(s) are queued.")
+        if "instagram" in publish.enabled_platforms(cfg):
+            lines.append(publish.instagram_status(cfg, db))
         return lines
     plats = publish.enabled_platforms(cfg)
     # a clip that missed a platform (it was connected later, or it had an outage) gets another go
@@ -163,6 +165,17 @@ def publish_approved(cfg: Config, db: DB, tg: Telegram | None) -> list[str]:
             continue
         try:
             path = ensure_local(cfg, clip)
+        except (FileNotFoundError, subprocess.CalledProcessError) as e:
+            # the clip's artifact has expired (or never existed): it can never post, so take it
+            # out of the queue instead of failing on it every run
+            log.warning("clip %s file is gone: %s", clip["id"], e)
+            if retry:
+                db.update_clip(clip["id"], status="uploaded", artifact_run_id=None)
+            else:
+                db.update_clip(clip["id"], status="rejected", upload_error="clip file expired before posting")
+            lines.append(f"Dropped clip #{clip['id']} from the queue: its video file has expired.")
+            continue
+        try:
             results = publish.publish(cfg, db, clip, path)
         except Exception as e:
             log.exception("publishing clip %s failed", clip["id"])

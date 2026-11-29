@@ -99,6 +99,13 @@ class Instagram:
                 continue
         return None
 
+    def publishing_limit(self) -> dict:
+        """Read-only check of the account's publishing quota. It fails the same way posting does
+        while Instagram has the account on hold, so it tells us when posting can resume."""
+        data = self._check(self.http.get(self._url(f"{self.user_id}/content_publishing_limit"), params={
+            "fields": "quota_usage,config", "access_token": self.token}, timeout=30))
+        return (data.get("data") or [{}])[0]
+
     def permalink(self, media_id: str) -> str:
         try:
             data = self._check(self.http.get(self._url(media_id), params={
