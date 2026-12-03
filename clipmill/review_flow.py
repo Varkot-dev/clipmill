@@ -121,20 +121,34 @@ def _fillers(cfg) -> list[str]:
 def publish_approved(cfg: Config, db: DB, tg: Telegram | None) -> list[str]:
     """Posts approved clips, respecting the per-run and per-day caps. Extra approvals wait."""
     auto = cfg.section("auto")
-    budget = min(auto.get("max_uploads_per_run", 2), auto.get("max_uploads_per_day", 6) - db.uploads_today())
+    daily_cap = auto.get("max_uploads_per_day", 6)
     lines = []
     if not publish.enabled_platforms(cfg):
         if db.clips("approved"):
             lines.append("Approved clips are waiting, but no YouTube or Instagram login is set up yet.")
         return lines
-    if auto.get("max_uploads_per_day", 6) <= 0:
+    if daily_cap <= 0:
         # posting is paused on purpose (max_uploads_per_day = 0): no new posts and no retries,
         # so a known outage does not fail every run
         waiting = len(db.clips("approved"))
-        lines.append(f"Posting is paused (max_uploads_per_day = 0). {waiting} approved clip(s) are queued.")
-        if "instagram" in publish.enabled_platforms(cfg):
-            lines.append(publish.instagram_status(cfg, db))
-        return lines
+        resume_cap = auto.get("resume_when_instagram_ok", 0)
+        if "instagram" in publish.enabled_platforms(cfg) and resume_cap > 0:
+            # paused only because of an Instagram block: resume by itself once the API answers
+            ok, line = publish.instagram_check(cfg, db)
+            if not ok:
+                lines.append(f"Posting is paused (max_uploads_per_day = 0). {waiting} approved clip(s) are queued.")
+                lines.append(line)
+                return lines
+            lines.append(f"{line} Posting resumed automatically at {resume_cap} a day "
+                         f"({waiting} approved clip(s) queued). Set max_uploads_per_day = {resume_cap} "
+                         "in clipmill.toml to make it permanent.")
+            daily_cap = resume_cap
+        else:
+            lines.append(f"Posting is paused (max_uploads_per_day = 0). {waiting} approved clip(s) are queued.")
+            if "instagram" in publish.enabled_platforms(cfg):
+                lines.append(publish.instagram_status(cfg, db))
+            return lines
+    budget = min(auto.get("max_uploads_per_run", 2), daily_cap - db.uploads_today())
     plats = publish.enabled_platforms(cfg)
     # a clip that missed a platform (it was connected later, or it had an outage) gets another go
     for c in db.clips("uploaded"):

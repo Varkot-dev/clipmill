@@ -56,8 +56,8 @@ def enabled_platforms(cfg: Config) -> list[str]:
     return out
 
 
-def instagram_status(cfg: Config, db: DB) -> str:
-    """One report line saying whether the Instagram API would accept a post right now."""
+def instagram_check(cfg: Config, db: DB) -> tuple[bool, str]:
+    """(ok, report line): whether the Instagram API would accept a post right now."""
     try:
         from .instagram import Instagram, live_token
 
@@ -67,10 +67,15 @@ def instagram_status(cfg: Config, db: DB) -> str:
                        ig_cfg.get("api_version", "v23.0"))
         quota = ig.publishing_limit()
         used = quota.get("quota_usage", "?")
-        return (f"Instagram check: the API answers again (posts used in the last 24 h: {used}). "
-                "Posting can resume: set max_uploads_per_day back above 0.")
+        return True, f"Instagram check: the API answers again (posts used in the last 24 h: {used})."
     except Exception as e:
-        return f"Instagram check: still blocked ({str(e)[:200]})"
+        return False, f"Instagram check: still blocked ({str(e)[:200]})"
+
+
+def instagram_status(cfg: Config, db: DB) -> str:
+    """One report line saying whether the Instagram API would accept a post right now."""
+    ok, line = instagram_check(cfg, db)
+    return line + (" Posting can resume: set max_uploads_per_day back above 0." if ok else "")
 
 
 def publish(cfg: Config, db: DB, clip, path: Path) -> dict[str, str]:

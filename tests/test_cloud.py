@@ -189,6 +189,7 @@ def test_notify_then_post_and_skip(cloud, monkeypatch):
 def test_pause_stops_new_posts_and_retries(cloud, monkeypatch):
     cfg, db, ids = cloud
     cfg.raw["auto"]["max_uploads_per_day"] = 0
+    cfg.raw["auto"]["resume_when_instagram_ok"] = 0
     db.update_clip(ids[0], status="approved")
     db.update_clip(ids[1], status="uploaded", youtube_id="y1", artifact_run_id="1")  # missed Instagram
     posted = []
@@ -427,6 +428,7 @@ def test_paid_clips_wait_for_prime_hours_but_filler_posts():
 def test_pause_reports_instagram_status(cloud, monkeypatch):
     cfg, db, ids = cloud
     cfg.raw["auto"]["max_uploads_per_day"] = 0
+    cfg.raw["auto"]["resume_when_instagram_ok"] = 0
     monkeypatch.setattr(review_flow.publish, "enabled_platforms", lambda cfg: ["instagram"])
     monkeypatch.setattr(review_flow.publish, "instagram_status", lambda cfg, db: "Instagram check: ok")
     lines = review_flow.publish_approved(cfg, db, None)
@@ -447,3 +449,34 @@ def test_expired_clip_leaves_the_queue(cloud, monkeypatch):
     lines = review_flow.publish_approved(cfg, db, None)
     assert db.clip(ids[0])["status"] == "rejected"
     assert any("expired" in l for l in lines)
+
+
+def test_pause_resumes_when_instagram_answers(cloud, monkeypatch):
+    cfg, db, ids = cloud
+    cfg.raw["auto"]["max_uploads_per_day"] = 0
+    cfg.raw["auto"]["resume_when_instagram_ok"] = 8
+    db.update_clip(ids[0], status="approved")
+    posted = []
+    monkeypatch.setattr(review_flow.publish, "enabled_platforms", lambda cfg: ["instagram"])
+    monkeypatch.setattr(review_flow, "in_prime_hours", lambda *a, **k: True)
+    monkeypatch.setattr(review_flow, "ensure_local", lambda cfg, clip: "x.mp4")
+    monkeypatch.setattr(review_flow.publish, "publish",
+                        lambda *a: posted.append(a[2]["id"]) or {"instagram": "u"})
+    monkeypatch.setattr(review_flow.publish, "instagram_check", lambda cfg, db: (True, "Instagram check: ok."))
+    lines = review_flow.publish_approved(cfg, db, None)
+    assert posted == [ids[0]]
+    assert "resumed automatically at 8" in lines[0]
+
+
+def test_pause_holds_while_instagram_blocked(cloud, monkeypatch):
+    cfg, db, ids = cloud
+    cfg.raw["auto"]["max_uploads_per_day"] = 0
+    cfg.raw["auto"]["resume_when_instagram_ok"] = 8
+    db.update_clip(ids[0], status="approved")
+    posted = []
+    monkeypatch.setattr(review_flow.publish, "enabled_platforms", lambda cfg: ["instagram"])
+    monkeypatch.setattr(review_flow.publish, "publish", lambda *a: posted.append(a[2]["id"]) or {})
+    monkeypatch.setattr(review_flow.publish, "instagram_check", lambda cfg, db: (False, "Instagram check: still blocked (x)"))
+    lines = review_flow.publish_approved(cfg, db, None)
+    assert posted == []
+    assert "paused" in lines[0] and "still blocked" in lines[1]
