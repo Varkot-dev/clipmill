@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 import traceback
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from .db import DB
 from .twitch import Twitch
 
 log = logging.getLogger("clipmill")
+_RUN_START = time.monotonic()
 
 
 def twitch_client(cfg: Config) -> Twitch:
@@ -100,6 +102,17 @@ def process_vod(cfg: Config, db: DB, tw: Twitch, s: Streamer, vod: dict) -> list
                                           d.get("lead_seconds", 50), messages,
                                           d.get("max_viewer_clip_candidates", 8))
     spikes = [sp for sp in spikes if from_s + 60 <= sp.t <= to_s]
+    games = chat.load_games(chat_file)
+    if games and "gta" in s.game.lower():
+        # Skip moments from other games or Just Chatting (Kai's movie marathons, Boeshi's
+        # Resident Evil): each one costs a slow window download and a judge call for nothing.
+        gta = [(a, b) for a, b, g in games if chat.is_gta(g)]
+        before = len(spikes)
+        spikes = [sp for sp in spikes if any(a - 30 <= sp.t <= b + 30 for a, b in gta)]
+        if before and len(spikes) < before:
+            log.info("VOD %s (%s): skipped %d of %d moments outside GTA (categories: %s)",
+                     vod["id"], s.login, before - len(spikes), before,
+                     ", ".join(sorted({g for _, _, g in games})))
     spikes = spikes[: d.get("max_candidates_per_vod", 12)]
     log.info("VOD %s (%s): %d chat messages, %d candidate moments between %.1fh and %.1fh%s",
              vod["id"], s.login, len(messages), len(spikes), from_s / 3600, to_s / 3600,
@@ -107,7 +120,16 @@ def process_vod(cfg: Config, db: DB, tw: Twitch, s: Streamer, vod: dict) -> list
 
     lead, tail = d.get("lead_seconds", 50), d.get("tail_seconds", 15)
     made, failed = [], 0
+    budget_s = d.get("max_run_minutes", 90) * 60  # the workflow is killed at 120 minutes
     for n, sp in enumerate(spikes):
+        if time.monotonic() - _RUN_START > budget_s:
+            # Out of time: save progress up to here so the next run picks up the rest
+            # instead of being cancelled mid-VOD and starting over.
+            log.info("VOD %s: run time budget used, %d moment(s) left for the next run",
+                     vod["id"], len(spikes) - n)
+            db.put(f"until:{vod['id']}", max(from_s, sp.t - 61))
+            db.set_vod_status(vod["id"], "partial")
+            return made
         w_start = max(0.0, sp.t - lead - 15)
         w_end = min(vod.get("duration_s") or sp.t + tail + 10, sp.t + tail + 10)
         window = work / f"win_{n:02d}.mp4"

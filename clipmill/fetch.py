@@ -36,7 +36,8 @@ def download_chat(vod_id: str, out: Path, binary: str = "TwitchDownloaderCLI") -
     return out
 
 
-def download_window(vod_url: str, start: float, end: float, out: Path, max_height: int = 1080) -> Path:
+def download_window(vod_url: str, start: float, end: float, out: Path, max_height: int = 1080,
+                    timeout: float = 600) -> Path:
     if out.exists() and out.stat().st_size > 0:
         return out
     subprocess.run(
@@ -52,6 +53,7 @@ def download_window(vod_url: str, start: float, end: float, out: Path, max_heigh
             vod_url,
         ],
         check=True,
+        timeout=timeout,  # a stuck live-VOD download once took 50 minutes and timed out the run
     )
     return out
 

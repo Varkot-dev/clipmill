@@ -178,3 +178,19 @@ def test_cli_help():
     out = subprocess.run(["python", "-m", "clipmill.cli", "--help"], capture_output=True, text=True,
                          cwd=Path(__file__).parent.parent)
     assert "process" in out.stdout and "review" in out.stdout
+
+
+def test_load_games_reads_chapters_and_single_game(tmp_path):
+    from clipmill import chat
+    f = tmp_path / "c.json"
+    f.write_text(json.dumps({"comments": [], "video": {"game": "Just Chatting", "chapters": [
+        {"startMilliseconds": 0, "lengthMilliseconds": 3600000, "gameDisplayName": "Just Chatting"},
+        {"startMilliseconds": 3600000, "lengthMilliseconds": 7200000, "gameDisplayName": "Grand Theft Auto VI"},
+    ]}}))
+    games = chat.load_games(f)
+    assert games == [(0.0, 3600.0, "Just Chatting"), (3600.0, 10800.0, "Grand Theft Auto VI")]
+    assert [chat.is_gta(g) for _, _, g in games] == [False, True]
+    f.write_text(json.dumps({"comments": [], "video": {"game": "Movies & TV", "chapters": []}}))
+    assert chat.load_games(f) == [(0.0, float("inf"), "Movies & TV")]
+    f.write_text(json.dumps({"comments": []}))
+    assert chat.load_games(f) == []

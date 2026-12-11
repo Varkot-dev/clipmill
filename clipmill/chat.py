@@ -63,6 +63,33 @@ def load_chat(path: str | Path) -> list[Message]:
     return out
 
 
+def load_games(path: str | Path) -> list[tuple[float, float, str]]:
+    """Game segments (start_s, end_s, game) from the chapter list TwitchDownloader stores
+    with the chat. A one-game VOD has no chapters, only video.game. Empty when unknown."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    video = data.get("video") if isinstance(data, dict) else None
+    if not isinstance(video, dict):
+        return []
+    out = []
+    for ch in video.get("chapters") or []:
+        name = ch.get("gameDisplayName") or ch.get("description") or ""
+        start = float(ch.get("startMilliseconds") or 0) / 1000
+        length = float(ch.get("lengthMilliseconds") or 0) / 1000
+        if name:
+            out.append((start, start + length if length > 0 else float("inf"), str(name)))
+    if not out and video.get("game"):
+        out.append((0.0, float("inf"), str(video["game"])))
+    return out
+
+
+def is_gta(game: str) -> bool:
+    g = game.lower()
+    return "grand theft auto" in g or "gta" in g
+
+
 def classify(text: str) -> Counter:
     counts: Counter = Counter()
     for raw in text.split():
