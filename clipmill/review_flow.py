@@ -118,6 +118,44 @@ def _fillers(cfg) -> list[str]:
     return [s.login for s in cfg.streamers if getattr(s, "priority", "paid") == "filler"]
 
 
+def live_artifact_names() -> set[str] | None:
+    """Names of this repo's workflow artifacts that have not expired, or None if unknown."""
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    if not repo or not shutil.which("gh"):
+        return None
+    names: set[str] = set()
+    try:
+        for page in range(1, 11):
+            out = subprocess.run(
+                ["gh", "api", f"repos/{repo}/actions/artifacts?per_page=100&page={page}",
+                 "--jq", ".artifacts[] | select(.expired == false) | .name"],
+                check=True, capture_output=True, text=True, timeout=60).stdout.split()
+            names.update(out)
+            if not out:
+                break
+    except Exception as e:
+        log.warning("could not list workflow artifacts: %s", e)
+        return None
+    return names
+
+
+def prune_expired(cfg: Config, db: DB, live: set[str] | None = None) -> int:
+    """While posting is paused, take approved clips whose video is gone out of the queue."""
+    if live is None:
+        live = live_artifact_names()
+    if live is None:
+        return 0
+    dropped = 0
+    for clip in db.clips("approved"):
+        if clip["youtube_id"] or clip["instagram_id"] or clip_file(cfg, clip).exists():
+            continue
+        if clip["artifact_name"] and clip["artifact_name"] in live:
+            continue
+        db.update_clip(clip["id"], status="rejected", upload_error="clip file expired before posting")
+        dropped += 1
+    return dropped
+
+
 def publish_approved(cfg: Config, db: DB, tg: Telegram | None) -> list[str]:
     """Posts approved clips, respecting the per-run and per-day caps. Extra approvals wait."""
     auto = cfg.section("auto")
@@ -130,6 +168,9 @@ def publish_approved(cfg: Config, db: DB, tg: Telegram | None) -> list[str]:
     if daily_cap <= 0:
         # posting is paused on purpose (max_uploads_per_day = 0): no new posts and no retries,
         # so a known outage does not fail every run
+        expired = prune_expired(cfg, db)
+        if expired:
+            lines.append(f"Dropped {expired} queued clip(s) whose video file expired during the pause.")
         waiting = len(db.clips("approved"))
         resume_cap = auto.get("resume_when_instagram_ok", 0)
         if "instagram" in publish.enabled_platforms(cfg) and resume_cap > 0:

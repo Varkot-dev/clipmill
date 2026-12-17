@@ -480,3 +480,29 @@ def test_pause_holds_while_instagram_blocked(cloud, monkeypatch):
     lines = review_flow.publish_approved(cfg, db, None)
     assert posted == []
     assert "paused" in lines[0] and "still blocked" in lines[1]
+
+
+def test_pause_prunes_expired_queue(cloud, monkeypatch):
+    cfg, db, ids = cloud
+    cfg.raw["auto"]["max_uploads_per_day"] = 0
+    cfg.raw["auto"]["resume_when_instagram_ok"] = 0
+    db.update_clip(ids[0], status="approved", artifact_name="clips-old", path="gone_a.mp4")
+    db.update_clip(ids[1], status="approved", artifact_name="clips-new", path="gone_b.mp4")
+    monkeypatch.setattr(review_flow, "live_artifact_names", lambda: {"clips-new"})
+    monkeypatch.setattr(review_flow.publish, "enabled_platforms", lambda cfg: ["youtube"])
+    lines = review_flow.publish_approved(cfg, db, None)
+    assert db.clip(ids[0])["status"] == "rejected"
+    assert db.clip(ids[1])["status"] == "approved"
+    assert lines[0].startswith("Dropped 1 queued clip")
+    assert "1 approved clip(s) are queued" in lines[1]
+
+
+def test_pause_keeps_queue_when_artifacts_unknown(cloud, monkeypatch):
+    cfg, db, ids = cloud
+    cfg.raw["auto"]["max_uploads_per_day"] = 0
+    cfg.raw["auto"]["resume_when_instagram_ok"] = 0
+    db.update_clip(ids[0], status="approved", artifact_name="clips-old", path="gone_a.mp4")
+    monkeypatch.setattr(review_flow, "live_artifact_names", lambda: None)
+    monkeypatch.setattr(review_flow.publish, "enabled_platforms", lambda cfg: ["youtube"])
+    review_flow.publish_approved(cfg, db, None)
+    assert db.clip(ids[0])["status"] == "approved"
