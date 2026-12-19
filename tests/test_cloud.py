@@ -506,3 +506,21 @@ def test_pause_keeps_queue_when_artifacts_unknown(cloud, monkeypatch):
     monkeypatch.setattr(review_flow.publish, "enabled_platforms", lambda cfg: ["youtube"])
     review_flow.publish_approved(cfg, db, None)
     assert db.clip(ids[0])["status"] == "approved"
+
+
+def test_pause_carries_expiring_clips_forward(cloud, monkeypatch, tmp_path):
+    from datetime import datetime, timedelta, timezone
+    cfg, db, ids = cloud
+    now = datetime.now(timezone.utc)
+    src = tmp_path / "a.mp4"
+    src.write_bytes(b"x")
+    db.update_clip(ids[0], status="approved", artifact_run_id="1", artifact_name="clips-1", path="sub/a.mp4")
+    db.update_clip(ids[1], status="approved", artifact_run_id="2", artifact_name="clips-2", path="sub/b.mp4")
+    monkeypatch.setenv("GITHUB_RUN_ID", "99")
+    monkeypatch.setattr(review_flow, "ensure_local", lambda cfg, clip: src)
+    n = review_flow.carry_forward(cfg, db, {"clips-1": now + timedelta(days=2),
+                                            "clips-2": now + timedelta(days=20)})
+    assert n == 1
+    assert db.clip(ids[0])["artifact_name"] == "clips-99"
+    assert review_flow.clip_file(cfg, db.clip(ids[0])).exists()
+    assert db.clip(ids[1])["artifact_name"] == "clips-2"

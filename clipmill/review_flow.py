@@ -45,7 +45,7 @@ def ensure_local(cfg: Config, clip) -> Path:
     local = dest / clip["path"]
     if not local.exists():
         raise FileNotFoundError(f"{clip['path']} not found in artifact {clip['artifact_name']} "
-                                "(artifacts are kept for 30 days)")
+                                "(artifacts are kept for 90 days)")
     return local
 
 
@@ -139,6 +139,63 @@ def live_artifact_names() -> set[str] | None:
     return names
 
 
+def artifact_expiries() -> dict[str, datetime] | None:
+    """Expiry time of each live workflow artifact by name, or None if unknown."""
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    if not repo or not shutil.which("gh"):
+        return None
+    out: dict[str, datetime] = {}
+    try:
+        for page in range(1, 11):
+            rows = subprocess.run(
+                ["gh", "api", f"repos/{repo}/actions/artifacts?per_page=100&page={page}",
+                 "--jq", '.artifacts[] | select(.expired == false) | "\\(.name) \\(.expires_at)"'],
+                check=True, capture_output=True, text=True, timeout=60).stdout.splitlines()
+            for row in rows:
+                name, _, when = row.partition(" ")
+                try:
+                    out[name] = datetime.fromisoformat(when.replace("Z", "+00:00"))
+                except ValueError:
+                    continue
+            if not rows:
+                break
+    except Exception as e:
+        log.warning("could not list workflow artifacts: %s", e)
+        return None
+    return out
+
+
+def carry_forward(cfg: Config, db: DB, expiries: dict[str, datetime] | None = None,
+                  days: float = 7) -> int:
+    """While posting is paused, copy queued clips whose artifact expires within `days` into
+    this run's output folder, so this run's artifact keeps them for another retention period."""
+    run_id = os.environ.get("GITHUB_RUN_ID")
+    if not run_id:
+        return 0
+    if expiries is None:
+        expiries = artifact_expiries()
+    if expiries is None:
+        return 0
+    soon = datetime.now(timezone.utc) + timedelta(days=days)
+    moved = 0
+    for clip in db.clips("approved"):
+        name = clip["artifact_name"]
+        if not name or name == f"clips-{run_id}" or name not in expiries or expiries[name] > soon:
+            continue
+        try:
+            src = ensure_local(cfg, clip)
+            dest = clip_file(cfg, clip)
+            if src != dest:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dest)
+        except Exception as e:
+            log.warning("could not carry clip %s forward: %s", clip["id"], e)
+            continue
+        db.update_clip(clip["id"], artifact_run_id=run_id, artifact_name=f"clips-{run_id}")
+        moved += 1
+    return moved
+
+
 def prune_expired(cfg: Config, db: DB, live: set[str] | None = None) -> int:
     """While posting is paused, take approved clips whose video is gone out of the queue."""
     if live is None:
@@ -171,6 +228,9 @@ def publish_approved(cfg: Config, db: DB, tg: Telegram | None) -> list[str]:
         expired = prune_expired(cfg, db)
         if expired:
             lines.append(f"Dropped {expired} queued clip(s) whose video file expired during the pause.")
+        kept = carry_forward(cfg, db)
+        if kept:
+            lines.append(f"Saved {kept} queued clip(s) into this run's artifact before their video expired.")
         waiting = len(db.clips("approved"))
         resume_cap = auto.get("resume_when_instagram_ok", 0)
         if "instagram" in publish.enabled_platforms(cfg) and resume_cap > 0:
